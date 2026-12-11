@@ -12,7 +12,7 @@ from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TypeVar
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -60,9 +60,11 @@ from okf_cli.model import (
 )
 from okf_cli.move import build_move_plan, execute_move, recover_transactions
 from okf_cli.output import TableColumn, print_table
+from okf_cli.pagination import Page, paginate
 from okf_cli.validation import validate_bundle
 
 Handler = Callable[[argparse.Namespace], int]
+T = TypeVar("T")
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -94,6 +96,24 @@ def _format(args: argparse.Namespace) -> str:
 
 def _json(value: Any) -> None:
     print(json.dumps(yaml_plain(value), ensure_ascii=False, sort_keys=False, separators=(",", ":")))
+
+
+def _paginate(args: argparse.Namespace, items: list[T]) -> Page[T]:
+    page = paginate(items, limit=args.limit, offset=args.offset)
+    if _format(args) != "json" and page.has_more:
+        print(
+            f"note: more items available; continue with --limit {args.limit} "
+            f"--offset {page.next_offset}",
+            file=sys.stderr,
+        )
+    return page
+
+
+def _print_page_json(args: argparse.Namespace, page: Page[Any], items: Any) -> None:
+    if args.limit is not None or args.offset is not None:
+        _json({"items": items, "has_more": page.has_more, "next_offset": page.next_offset})
+    else:
+        _json(items)
 
 
 def _yaml_text(value: Any) -> str:
@@ -194,6 +214,16 @@ def _positive_int(value: str) -> int:
     return number
 
 
+def _non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be a non-negative integer") from exc
+    if number < 0:
+        raise argparse.ArgumentTypeError("must be a non-negative integer")
+    return number
+
+
 def _filters(args: argparse.Namespace) -> Filters:
     due = getattr(args, "due_before", None)
     try:
@@ -285,8 +315,9 @@ def cmd_list(args: argparse.Namespace) -> int:
         document = parse_document(path)
         if document.frontmatter is not None and filters.matches(document.frontmatter, today):
             records.append(_record(root, path, document.frontmatter, today))
+    page = _paginate(args, records)
     if _format(args) == "json":
-        _json(records)
+        _print_page_json(args, page, page.items)
     else:
         print_table(
             (
@@ -306,7 +337,7 @@ def cmd_list(args: argparse.Namespace) -> int:
                     item["trust"],
                     item["freshness"],
                 )
-                for item in records
+                for item in page.items
             ),
         )
     return 0
@@ -415,11 +446,11 @@ def cmd_search(args: argparse.Namespace) -> int:
     # Coverage outranks field weight: a title hit on one word should not bury a
     # concept that contains everything the query asked for.
     ranked.sort(key=lambda item: (-item[0], -item[1], item[2]))
-    if args.limit is not None and len(ranked) > args.limit:
-        ranked = ranked[: args.limit]
-        print(f"note: more concepts match beyond --limit {args.limit}", file=sys.stderr)
+    page = _paginate(args, ranked)
     if _format(args) == "json":
-        _json(
+        _print_page_json(
+            args,
+            page,
             [
                 {
                     "id": concept,
@@ -427,12 +458,12 @@ def cmd_search(args: argparse.Namespace) -> int:
                     "match_count": len(matches),
                     **({"matches": matches} if args.with_matches else {}),
                 }
-                for _, _, concept, title, matches in ranked
-            ]
+                for _, _, concept, title, matches in page.items
+            ],
         )
     else:
         rows: list[tuple[str, str, str]] = []
-        for _, _, concept, _, matches in ranked:
+        for _, _, concept, _, matches in page.items:
             shown = matches if args.with_matches else matches[:1]
             hidden = len(matches) - len(shown)
             suffix = f" (+{hidden} more)" if hidden else ""
@@ -616,23 +647,25 @@ def cmd_tag_list(args: argparse.Namespace) -> int:
         for tag in unique_tags:
             counts[tag] = counts.get(tag, 0) + 1
 
-    sorted_tags = sorted(counts)
+    page = _paginate(args, sorted(counts))
     if _format(args) == "json":
-        _json(
-            [{"tag": tag, "count": counts[tag]} for tag in sorted_tags]
+        _print_page_json(
+            args,
+            page,
+            [{"tag": tag, "count": counts[tag]} for tag in page.items]
             if args.counts
-            else sorted_tags
+            else page.items,
         )
-    elif args.counts and sorted_tags:
+    elif args.counts and page.items:
         print_table(
             (
                 TableColumn("Tag", style="cyan", ratio=1),
                 TableColumn("Count", no_wrap=True),
             ),
-            ((tag, counts[tag]) for tag in sorted_tags),
+            ((tag, counts[tag]) for tag in page.items),
         )
     else:
-        for tag in sorted_tags:
+        for tag in page.items:
             print(tag)
     return 0
 
@@ -661,10 +694,13 @@ def cmd_source_list(args: argparse.Namespace) -> int:
     root = _root(args, inspection=True)
     _, metadata = require_mutable_document(root, args.concept)
     sources = metadata.get("sources", [])
+    if (args.limit is not None or args.offset is not None) and not isinstance(sources, list):
+        raise OperationalError("existing sources field is not a list")
+    page = _paginate(args, sources)
     if _format(args) == "json":
-        _json(sources)
-    elif sources:
-        sys.stdout.write(_yaml_text(sources))
+        _print_page_json(args, page, page.items)
+    elif page.items:
+        sys.stdout.write(_yaml_text(page.items))
     return 0
 
 
@@ -785,8 +821,9 @@ def cmd_links(args: argparse.Namespace) -> int:
             for record in all_links(Bundle(root))
             if record.resolved_path == target.relative_to(root).as_posix()
         ]
+    page = _paginate(args, records)
     if _format(args) == "json":
-        _json([record.as_dict() for record in records])
+        _print_page_json(args, page, [record.as_dict() for record in page.items])
     else:
         print_table(
             (
@@ -800,7 +837,7 @@ def cmd_links(args: argparse.Namespace) -> int:
                     record.destination,
                     record.resolved_path or "external",
                 )
-                for record in records
+                for record in page.items
             ),
         )
     return 0
@@ -880,6 +917,13 @@ def _dry(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--dry-run", action="store_true")
 
 
+def _add_pagination(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--limit", type=_positive_int, help="Maximum number of items to return.")
+    parser.add_argument(
+        "--offset", type=_non_negative_int, help="Number of items to skip (default: 0)."
+    )
+
+
 def _add_filters(parser: argparse.ArgumentParser, *, today: bool = True) -> None:
     parser.add_argument("--type", dest="filter_type")
     parser.add_argument("--tag")
@@ -929,6 +973,7 @@ def build_parser() -> ArgumentParser:
     listing = _command(commands, "list", "List concepts in the bundle.")
     listing.add_argument("path", nargs="?")
     _add_filters(listing)
+    _add_pagination(listing)
     listing.set_defaults(handler=cmd_list)
 
     show = _command(commands, "show", "Show a concept's contents.")
@@ -941,7 +986,7 @@ def build_parser() -> ArgumentParser:
     search.add_argument("--metadata-only", action="store_true")
     search.add_argument("--case-sensitive", action="store_true")
     search.add_argument("--with-matches", action="store_true")
-    search.add_argument("--limit", type=_positive_int)
+    _add_pagination(search)
     _add_filters(search)
     search.set_defaults(handler=cmd_search)
 
@@ -990,6 +1035,7 @@ def build_parser() -> ArgumentParser:
     tag_list.add_argument("path", nargs="?")
     tag_list.add_argument("--counts", action="store_true")
     _common(tag_list)
+    _add_pagination(tag_list)
     tag_list.set_defaults(handler=cmd_tag_list)
     tag_descriptions = {
         "add": "Add tags to a concept.",
@@ -1008,6 +1054,7 @@ def build_parser() -> ArgumentParser:
     source_list = _command(source_commands, "list", "List sources for a concept.")
     source_list.add_argument("concept")
     _common(source_list)
+    _add_pagination(source_list)
     source_list.set_defaults(handler=cmd_source_list)
     source_add = _command(source_commands, "add", "Add a source to a concept.")
     source_add.add_argument("concept")
@@ -1069,6 +1116,7 @@ def build_parser() -> ArgumentParser:
         action_parser = _command(links_commands, action, description)
         action_parser.add_argument("concept")
         _common(action_parser)
+        _add_pagination(action_parser)
         action_parser.set_defaults(handler=cmd_links)
     links_check = _command(links_commands, "check", "Check links for problems.")
     links_check.add_argument("path", nargs="?")

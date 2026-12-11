@@ -9,6 +9,8 @@ import tomllib
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 
 def run_okf(
     *arguments: str,
@@ -393,7 +395,8 @@ def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: 
 
 def search_ids(bundle: Path, *arguments: str) -> list[str]:
     results = json.loads(run_okf("search", *arguments, "--format", "json", cwd=bundle).stdout)
-    return [result["id"] for result in results]
+    items = results["items"] if isinstance(results, dict) else results
+    return [result["id"] for result in items]
 
 
 def test_search_orders_concepts_by_where_the_query_matches(tmp_path: Path) -> None:
@@ -429,13 +432,17 @@ def test_search_returns_one_record_per_concept_and_lists_matches_on_request(
 
     arguments = ("search", "needle", "--limit", "1")
     summary = json.loads(run_okf(*arguments, "--format", "json", cwd=bundle).stdout)
-    assert summary == [{"id": "a", "title": "A needle", "match_count": 3}]
+    assert summary == {
+        "items": [{"id": "a", "title": "A needle", "match_count": 3}],
+        "has_more": True,
+        "next_offset": 1,
+    }
     untitled = json.loads(run_okf("search", "needle", "--format", "json", cwd=bundle).stdout)[1]
     assert untitled == {"id": "b", "title": None, "match_count": 1}
 
     detailed = json.loads(
         run_okf(*arguments, "--with-matches", "--format", "json", cwd=bundle).stdout
-    )
+    )["items"]
     assert detailed[0]["match_count"] == 3
     assert [match["field"] for match in detailed[0]["matches"]] == ["title", "body", "body"]
     assert detailed[0]["matches"][2]["excerpt"] == "Second needle."
@@ -452,14 +459,231 @@ def test_search_limit_keeps_the_top_concepts_and_notes_the_rest(tmp_path: Path) 
         write_concept(bundle, f"notes/{name}.md", "type: Note", "A needle here.\n")
 
     limited = run_okf("search", "needle", "--limit", "2", "--format", "json", cwd=bundle)
-    assert [result["id"] for result in json.loads(limited.stdout)] == ["notes/a", "notes/b"]
-    assert "--limit 2" in limited.stderr
+    page = json.loads(limited.stdout)
+    assert [result["id"] for result in page["items"]] == ["notes/a", "notes/b"]
+    assert page["has_more"] is True
+    assert page["next_offset"] == 2
+    assert limited.stderr == ""
+
+    text_page = run_okf("search", "needle", "--limit", "2", cwd=bundle)
+    assert "--limit 2 --offset 2" in text_page.stderr
+    assert "notes/c" not in text_page.stdout
 
     complete = run_okf("search", "needle", "--limit", "3", "--format", "json", cwd=bundle)
-    assert len(json.loads(complete.stdout)) == 3
+    final_page = json.loads(complete.stdout)
+    assert len(final_page["items"]) == 3
+    assert final_page["has_more"] is False
+    assert final_page["next_offset"] is None
     assert complete.stderr == ""
 
     run_okf("search", "needle", "--limit", "0", cwd=bundle, expected=2)
+
+
+PAGINATED_COMMANDS = (
+    ("list",),
+    ("search", "needle"),
+    ("tag", "list"),
+    ("source", "list", "notes/a"),
+    ("links", "outgoing", "notes/a"),
+    ("links", "backlinks", "notes/b"),
+)
+
+
+@pytest.fixture
+def pagination_bundle(tmp_path: Path) -> Path:
+    bundle = init_bundle(tmp_path)
+    write_concept(
+        bundle,
+        "notes/c.md",
+        "type: Note\ntags: [gamma, shared]",
+        "Third needle.\n\n[B](b.md)\n",
+    )
+    write_concept(
+        bundle,
+        "notes/a.md",
+        "type: Note\ntags: [alpha, shared, shared]\nsources:\n"
+        "  - resource: https://example.test/z\n"
+        "  - resource: https://example.test/x\n"
+        "  - resource: https://example.test/y",
+        "First needle.\n\nSecond needle.\n\n[B](b.md)\n\n[B again](b.md)\n\n[C](c.md)\n",
+    )
+    write_concept(bundle, "notes/b.md", "type: Note\ntags: [beta, shared]", "Other needle.\n")
+    return bundle
+
+
+@pytest.mark.parametrize("command", PAGINATED_COMMANDS)
+def test_listing_pages_preserve_items_and_legacy_json(
+    pagination_bundle: Path, command: tuple[str, ...]
+) -> None:
+    def fetch(*options: str) -> Any:
+        result = run_okf(*command, *options, "--format", "json", cwd=pagination_bundle)
+        assert result.stderr == ""
+        return json.loads(result.stdout)
+
+    complete = fetch()
+    assert isinstance(complete, list)
+    assert len(complete) == (4 if command == ("tag", "list") else 3)
+
+    first = fetch("--limit", "2")
+    assert first == {"items": complete[:2], "has_more": True, "next_offset": 2}
+    last = fetch("--limit", "2", "--offset", str(first["next_offset"]))
+    assert last == {"items": complete[2:], "has_more": False, "next_offset": None}
+    assert first["items"] + last["items"] == complete
+
+    for options, expected in (
+        (("--offset", "0"), complete),
+        (("--offset", "1"), complete[1:]),
+        (("--limit", "10"), complete),
+        (("--limit", "2", "--offset", str(len(complete))), []),
+        (("--offset", str(len(complete) + 1)), []),
+    ):
+        assert fetch(*options) == {"items": expected, "has_more": False, "next_offset": None}
+
+
+@pytest.mark.parametrize("command", PAGINATED_COMMANDS)
+def test_listing_pages_handle_empty_results(tmp_path: Path, command: tuple[str, ...]) -> None:
+    bundle = init_bundle(tmp_path)
+    if command[0] in ("source", "links"):
+        write_concept(bundle, "notes/a.md", "type: Note")
+        write_concept(bundle, "notes/b.md", "type: Note")
+    assert json.loads(run_okf(*command, "--format", "json", cwd=bundle).stdout) == []
+    result = run_okf(*command, "--limit", "1", "--format", "json", cwd=bundle)
+    assert json.loads(result.stdout) == {"items": [], "has_more": False, "next_offset": None}
+    assert result.stderr == ""
+
+
+@pytest.mark.parametrize("command", PAGINATED_COMMANDS)
+@pytest.mark.parametrize(
+    "option,value",
+    (
+        ("--limit", "0"),
+        ("--limit", "-1"),
+        ("--limit", "x"),
+        ("--offset", "-1"),
+        ("--offset", "1.5"),
+    ),
+)
+def test_listing_pages_reject_invalid_options(
+    tmp_path: Path, command: tuple[str, ...], option: str, value: str
+) -> None:
+    result = run_okf(*command, option, value, cwd=tmp_path, expected=2)
+    assert result.stdout == ""
+    assert option in result.stderr
+    assert "integer" in result.stderr
+
+
+@pytest.mark.parametrize(
+    "command,offset,included,excluded",
+    (
+        (("list",), 1, "notes/b", "notes/c"),
+        (("search", "needle"), 1, "notes/b", "notes/c"),
+        (("tag", "list"), 1, "beta", "gamma"),
+        (("tag", "list", "--counts"), 1, "beta", "gamma"),
+        (("source", "list", "notes/a"), 1, "https://example.test/x", "https://example.test/y"),
+        (("links", "outgoing", "notes/a"), 1, "b.md", "c.md"),
+        (("links", "backlinks", "notes/b"), 1, "notes/a", "notes/c"),
+    ),
+)
+def test_listing_text_pages_include_continuation(
+    pagination_bundle: Path,
+    command: tuple[str, ...],
+    offset: int,
+    included: str,
+    excluded: str,
+) -> None:
+    result = run_okf(*command, "--limit", "1", "--offset", str(offset), cwd=pagination_bundle)
+    assert included in result.stdout
+    assert excluded not in result.stdout
+    assert f"--limit 1 --offset {offset + 1}" in result.stderr
+    final = run_okf(*command, "--offset", str(offset + 1), cwd=pagination_bundle)
+    assert excluded in final.stdout
+    assert final.stderr == ""
+
+
+def test_listing_pages_apply_filters_before_offsets_and_preserve_tag_counts(
+    pagination_bundle: Path,
+) -> None:
+    write_concept(pagination_bundle, "outside.md", "type: Note\ntags: [shared]", "Another needle.")
+    write_concept(pagination_bundle, "notes/aa.md", "type: Other", "needle")
+    listed = run_okf(
+        "list",
+        "notes",
+        "--type",
+        "Note",
+        "--limit",
+        "1",
+        "--offset",
+        "1",
+        "--format",
+        "json",
+        cwd=pagination_bundle,
+    )
+    assert [item["id"] for item in json.loads(listed.stdout)["items"]] == ["notes/b"]
+    searched = run_okf(
+        "search",
+        "needle",
+        "--tag",
+        "shared",
+        "--limit",
+        "1",
+        "--offset",
+        "1",
+        "--format",
+        "json",
+        cwd=pagination_bundle,
+    )
+    assert [item["id"] for item in json.loads(searched.stdout)["items"]] == ["notes/b"]
+    tags = run_okf(
+        "tag",
+        "list",
+        "notes",
+        "--counts",
+        "--limit",
+        "1",
+        "--offset",
+        "3",
+        "--format",
+        "json",
+        cwd=pagination_bundle,
+    )
+    assert json.loads(tags.stdout) == {
+        "items": [{"tag": "shared", "count": 3}],
+        "has_more": False,
+        "next_offset": None,
+    }
+
+
+def test_search_pages_keep_all_matches_of_each_selected_concept(pagination_bundle: Path) -> None:
+    result = run_okf(
+        "search",
+        "needle",
+        "--with-matches",
+        "--limit",
+        "1",
+        "--format",
+        "json",
+        cwd=pagination_bundle,
+    )
+    page = json.loads(result.stdout)
+    assert len(page["items"]) == 1
+    assert page["items"][0]["id"] == "notes/a"
+    assert [match["excerpt"] for match in page["items"][0]["matches"]] == [
+        "First needle.",
+        "Second needle.",
+    ]
+    text_page = run_okf("search", "needle", "--with-matches", "--limit", "1", cwd=pagination_bundle)
+    assert "First needle." in text_page.stdout
+    assert "Second needle." in text_page.stdout
+    assert "Other needle." not in text_page.stdout
+
+
+def test_source_pagination_rejects_non_list_without_changing_legacy_read(tmp_path: Path) -> None:
+    bundle = init_bundle(tmp_path)
+    write_concept(bundle, "invalid.md", "type: Note\nsources: invalid")
+    legacy = run_okf("source", "list", "invalid", "--format", "json", cwd=bundle)
+    assert json.loads(legacy.stdout) == "invalid"
+    result = run_okf("source", "list", "invalid", "--limit", "1", cwd=bundle, expected=3)
+    assert "sources field is not a list" in result.stderr
 
 
 def test_tag_list_supports_paths_counts_and_json(tmp_path: Path) -> None:

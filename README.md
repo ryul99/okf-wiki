@@ -117,6 +117,43 @@ Every mutating command accepts `--dry-run`. Read and validation commands, as
 well as move plans, support stable machine-readable output with
 `--format json`.
 
+## Paginate lists
+
+`list`, `search`, `tag list`, `source list`, `links outgoing`, and
+`links backlinks` accept `--limit` (a positive integer) and `--offset` (a
+non-negative integer). With neither option, they return all results in their
+existing format. With only `--offset`, they return all remaining items.
+
+```sh
+okf list --limit 20
+okf list --limit 20 --offset 20
+okf search "orders" --limit 20 --format json
+```
+
+Without pagination options, JSON output remains an array. Specifying either
+option, including `--offset 0`, returns an object:
+
+```json
+{"items": [], "has_more": false, "next_offset": null}
+```
+
+When more items remain, `has_more` is `true` and `next_offset` is the offset
+for the next request. Keep the same query, filters, and limit when continuing.
+Text output keeps its existing layout and prints continuation options to stderr.
+Paginated JSON uses the object fields instead of a stderr continuation notice.
+Existing `search --limit --format json` consumers must now read `items` rather
+than treating the response as an array.
+
+Pagination follows filtering and ordering. Concept lists use path order,
+searches use relevance then ID order, tags use alphabetical order, sources
+retain their recorded order, and links retain document traversal order.
+Search limits count concepts, not individual matches; `--with-matches` still
+includes every match for each selected concept. Tag counts cover the entire
+selected scope, not just the page.
+
+Pagination bounds output, not the underlying scan. It does not provide a
+snapshot: editing the bundle between requests can shift page boundaries.
+
 ## Inspect tags
 
 List the distinct tags used in a bundle, optionally scoped to a concept or
