@@ -9,14 +9,16 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
 from ruamel.yaml.error import YAMLError
 
-from okf_cli.errors import OperationalError, UsageError
-from okf_cli.markdown import ParsedMarkdown
+from okf_cli.errors import IdentityMismatch, OperationalError, UsageError
+
+if TYPE_CHECKING:
+    from okf_cli.markdown import ParsedMarkdown
 
 RESERVED_NAMES = {"index.md", "log.md"}
 TRANSACTION_PREFIX = ".okf-transaction-"
@@ -38,7 +40,7 @@ def ensure_unchanged(path: Path, expected_identity: str) -> None:
     except OSError as exc:
         raise OperationalError(f"cannot recheck {path}: {exc}") from exc
     if current != expected_identity:
-        raise OperationalError(f"concurrent change detected: {path}")
+        raise IdentityMismatch(str(path))
 
 
 def _yaml() -> YAML:
@@ -83,6 +85,8 @@ class Document:
     def markdown(self) -> ParsedMarkdown:
         # Keyed on the body object because a move rewrites the body in place.
         if self._markdown is None or self._markdown[0] is not self.body:
+            from okf_cli.markdown import ParsedMarkdown
+
             self._markdown = (self.body, ParsedMarkdown(self.text_body))
         return self._markdown[1]
 
@@ -241,8 +245,6 @@ class Bundle:
 
 def atomic_write(path: Path, data: bytes, *, expected_identity: str | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if expected_identity is not None:
-        ensure_unchanged(path, expected_identity)
     file_descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary_path = Path(temporary)
     try:
@@ -252,7 +254,12 @@ def atomic_write(path: Path, data: bytes, *, expected_identity: str | None = Non
             stream.write(data)
             stream.flush()
             os.fsync(stream.fileno())
+        if expected_identity is not None:
+            ensure_unchanged(path, expected_identity)
         os.replace(temporary_path, path)
+    except OperationalError:
+        temporary_path.unlink(missing_ok=True)
+        raise
     except OSError as exc:
         temporary_path.unlink(missing_ok=True)
         raise OperationalError(f"cannot write {path}: {exc}") from exc

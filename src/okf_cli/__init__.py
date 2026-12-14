@@ -1,5 +1,9 @@
 """OKF Wiki CLI."""
 
-from importlib.metadata import version
 
-__version__ = version("okf-wiki")
+def __getattr__(name: str) -> str:
+    if name == "__version__":
+        from importlib.metadata import version
+
+        return version("okf-wiki")
+    raise AttributeError(name)

@@ -4,11 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
-from rich import box
-from rich.console import Console
-from rich.table import Table
-from rich.text import Text
+if TYPE_CHECKING:
+    from rich.text import Text
 
 
 @dataclass(frozen=True)
@@ -22,6 +21,8 @@ class TableColumn:
 
 
 def _cell(value: object) -> Text:
+    from rich.text import Text
+
     if value is None or value == "":
         return Text("-", style="dim")
     normalized = " ".join(str(value).splitlines()).replace("\t", " ")
@@ -30,6 +31,10 @@ def _cell(value: object) -> Text:
 
 def print_table(columns: Sequence[TableColumn], rows: Iterable[Sequence[object]]) -> None:
     """Print rows as a terminal-width-aware table."""
+
+    from rich import box
+    from rich.console import Console
+    from rich.table import Table
 
     table = Table(
         box=box.ROUNDED,

@@ -47,27 +47,21 @@ claude plugin marketplace add ryul99/ai-tools
 claude plugin install okf-wiki@ryul99-ai-tools
 ```
 
-Codex and Claude Code users can optionally install the autosave companion
+Codex and Claude Code users can optionally install the handoff companion
 after installing the base plugin:
 
 ```sh
 # Codex
-codex plugin add okf-wiki-autosave@ryul99-ai-tools
+codex plugin add okf-wiki-handoff@ryul99-ai-tools
 
 # Claude Code
-claude plugin install okf-wiki-autosave@ryul99-ai-tools
+claude plugin install okf-wiki-handoff@ryul99-ai-tools
 ```
 
 After installing the companion in Codex, open `/hooks` and trust its hook
-definition. The companion uses the active matching Codex or Claude Code
-subscription login to journal meaningful work after main-agent turns. It
-creates or updates concepts under `worklog/` by default, groups entries under
-per-day headings, and tags worklogs with `autosave-worklog`. Every body write
-goes through `okf body set --if-match`, so a concurrent edit is refused rather
-than overwritten; `index.md` and `log.md` are never modified.
-
-Autosave requires `okf` and the host CLI (`codex` or `claude`) on `PATH`, plus
-an OKF bundle in the current directory hierarchy or an `OKF_ROOT` value.
+definition. Handoff keeps per-session notes separately from the wiki. Use plugin
+versions that support the 0.4 CLI; older versions expect different commands
+and JSON output.
 
 Run the agent inside an OKF bundle, or optionally set its default wiki root:
 
@@ -109,20 +103,47 @@ must be upgraded or reinstalled to pick up a new release.
 ```sh
 uv run okf init knowledge
 cd knowledge
-uv run okf new tables/orders --type "BigQuery Table" --title "Orders"
-uv run okf validate
+uv run okf create tables/orders --type "BigQuery Table" --title "Orders"
+uv run okf check
 ```
 
 Every mutating command accepts `--dry-run`. Read and validation commands, as
 well as move plans, support stable machine-readable output with
 `--format json`.
 
+## Select documents and fields
+
+Version 0.4 replaces the previous command and JSON interfaces. It does not
+require a migration of Markdown files. Use `get` for known IDs, `list` for a
+directory or filters, and `search` for text. Use `--fields` to return only
+what you need. Metadata stays nested; absent paths are omitted.
+
+```sh
+okf get tables/orders tables/products --fields id,identity,meta.title --format json
+okf list tables --tag sales --fields id,meta.owner --format json
+okf search orders --path tables --in meta.title,body --fields id,matches --format json
+okf links tables/orders --direction both
+okf check tables --only links,citations
+```
+
+Use `--in` to select where to search, independently of what to return.
+`okf get --help` lists selectable fields. Search results also support
+`matches` and `match_count`. For conditional reads, pass a JSON file to
+`okf get --input FILE` or pipe it into `okf get --input -`:
+
+```json
+{"items":[{"id":"tables/orders","identity":"<sha256>"},{"id":"tables/products"}]}
+```
+
+The CLI preserves ID order and checks each supplied identity before printing
+any records. A changed document fails the entire batch. In JSON mode usage
+and operational errors go to stderr as `{"error":{"code":"...","message":"..."}}`.
+On `IDENTITY_MISMATCH`, read the document again and reconcile changes.
+
 ## Paginate lists
 
-`list`, `search`, `tag list`, `source list`, `links outgoing`, and
-`links backlinks` accept `--limit` (a positive integer) and `--offset` (a
-non-negative integer). With neither option, they return all results in their
-existing format. With only `--offset`, they return all remaining items.
+`get`, `list`, `search`, `tags`, and `links` accept `--limit` (a positive integer) and `--offset` (a
+non-negative integer). With neither option, they return all results. With only `--offset`, they return all remaining items.
 
 ```sh
 okf list --limit 20
@@ -130,8 +151,7 @@ okf list --limit 20 --offset 20
 okf search "orders" --limit 20 --format json
 ```
 
-Without pagination options, JSON output remains an array. Specifying either
-option, including `--offset 0`, returns an object:
+JSON always returns a page, even without pagination flags or with a single ID:
 
 ```json
 {"items": [], "has_more": false, "next_offset": null}
@@ -141,13 +161,11 @@ When more items remain, `has_more` is `true` and `next_offset` is the offset
 for the next request. Keep the same query, filters, and limit when continuing.
 Text output keeps its existing layout and prints continuation options to stderr.
 Paginated JSON uses the object fields instead of a stderr continuation notice.
-Existing `search --limit --format json` consumers must now read `items` rather
-than treating the response as an array.
 
 Pagination follows filtering and ordering. Concept lists use path order,
-searches use relevance then ID order, tags use alphabetical order, sources
-retain their recorded order, and links retain document traversal order.
-Search limits count concepts, not individual matches; `--with-matches` still
+searches use relevance then ID order, tags use alphabetical order,
+and links retain document traversal order.
+Search limits count concepts, not individual matches; `--fields id,matches` still
 includes every match for each selected concept. Tag counts cover the entire
 selected scope, not just the page.
 
@@ -160,16 +178,16 @@ List the distinct tags used in a bundle, optionally scoped to a concept or
 directory:
 
 ```sh
-uv run okf tag list
-uv run okf tag list tables
+uv run okf tags
+uv run okf tags tables
 ```
 
 Tags are sorted and printed one per line. Add `--counts` to show the number of
 concepts using each tag, or `--format json` for machine-readable output:
 
 ```sh
-uv run okf tag list --counts
-uv run okf tag list --format json
+uv run okf tags --counts
+uv run okf tags --format json
 ```
 
 ## Read and write concept bodies
@@ -178,18 +196,37 @@ Read a concept's Markdown body, then replace it from a file or stdin. The
 frontmatter bytes are kept exactly as they are:
 
 ```sh
-uv run okf body get notes/handoff > handoff.md
+uv run okf get notes/handoff --fields body > handoff.md
 # Edit handoff.md, then write it back.
-uv run okf body set notes/handoff --from-file handoff.md
+uv run okf update notes/handoff --body-file handoff.md
 
-printf '# Handoff\n\nNext: add tests.\n' | uv run okf body set notes/handoff
+printf '# Handoff\n\nNext: add tests.\n' | uv run okf update notes/handoff --body-file -
 ```
 
-Pass `--if-match` with the `identity` reported by `okf body get --format json`
-or `okf show --format json` to refuse a write when the file changed since it
+Pass `--if-match` with the `identity` reported by `okf get <id> --format json` in
+`items[0].identity` to refuse a write when the file changed since it
 was read, and
 `--warnings-as-errors` to refuse a write that introduces new link or citation
 warnings.
+
+## Change a document atomically
+
+```sh
+okf update tables/orders --set title=Orders --add-tag sales --unset stale_after --dry-run
+okf update tables/orders --set status=stable --remove-tag draft --body-file orders.md --dry-run
+printf '%s' '{"set":{"custom.enabled":true},"body":"# Orders\\n"}' | okf update tables/orders --input - --dry-run
+```
+
+Review before repeating without `--dry-run`. `--set` assigns strings at
+dotted metadata paths. For typed values use JSON instead of change flags.
+Both `create --type TYPE` and `update` accept `set` (an object), `add_tags`
+(an array), and `body` (a string). Update also accepts `remove_tags` and
+`unset` arrays, and `if_match`. Do not set and remove the same field in one
+request. Frontmatter changes normalize line endings to LF.
+
+Use `source add` and `source remove` for references, `get ID --fields meta.sources`
+to inspect them, and `verify ID --by ACTOR` to append a verification. Run
+`okf check` to check structure, links and citations together.
 
 ## Interrupted move recovery
 

@@ -54,62 +54,23 @@ def test_version_matches_project_metadata(tmp_path: Path) -> None:
 
 def test_help_describes_each_command(tmp_path: Path) -> None:
     top_level = run_okf("--help", cwd=tmp_path).stdout
-    for description in (
-        "Initialize a new OKF bundle.",
-        "Create a new concept.",
-        "List concepts in the bundle.",
-        "Show a concept's contents.",
-        "Search concept metadata and content.",
-        "Read or update concept metadata.",
-        "Read or replace a concept's Markdown body.",
-        "List, add, or remove concept tags.",
-        "Manage a concept's sources.",
-        "Record a concept verification.",
-        "Manage concept lifecycle state.",
-        "Inspect links between concepts.",
-        "Inspect source citations.",
-        "Validate an OKF bundle or path.",
-        "Move a concept and update its links.",
+    for command in (
+        "init",
+        "create",
+        "get",
+        "list",
+        "search",
+        "update",
+        "move",
+        "links",
+        "tags",
+        "source",
+        "verify",
+        "check",
     ):
-        assert description in top_level
-
-    nested_commands = {
-        "meta": (
-            "Get metadata from a concept.",
-            "Set a metadata value on a concept.",
-            "Remove a metadata value from a concept.",
-        ),
-        "body": (
-            "Print a concept's Markdown body.",
-            "Replace a concept's body from a file or stdin.",
-        ),
-        "tag": (
-            "List tags in the bundle.",
-            "Add tags to a concept.",
-            "Remove tags from a concept.",
-        ),
-        "source": (
-            "List sources for a concept.",
-            "Add a source to a concept.",
-            "Remove a source from a concept.",
-        ),
-        "lifecycle": (
-            "Set a concept's lifecycle status or stale date.",
-            "Remove a concept's lifecycle status or stale date.",
-        ),
-        "links": (
-            "List links from a concept.",
-            "List links to a concept.",
-            "Check links for problems.",
-        ),
-        "citations": ("Check citations for problems.",),
-    }
-    for command, descriptions in nested_commands.items():
-        output = run_okf(command, "--help", cwd=tmp_path).stdout
-        for description in descriptions:
-            assert description in output
-
-    assert "Create a new concept." in run_okf("new", "--help", cwd=tmp_path).stdout
+        assert f"    {command} " in top_level
+    assert "--fields" in run_okf("get", "--help", cwd=tmp_path).stdout
+    assert "--if-match" in run_okf("update", "--help", cwd=tmp_path).stdout
 
 
 def write_concept(bundle: Path, relative: str, frontmatter: str, body: str = "") -> Path:
@@ -119,12 +80,12 @@ def write_concept(bundle: Path, relative: str, frontmatter: str, body: str = "")
     return path
 
 
-def test_init_new_list_show_and_global_options(tmp_path: Path) -> None:
+def test_init_create_list_get_and_global_options(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
     run_okf(
         "--root",
         str(bundle),
-        "new",
+        "create",
         "tables/orders",
         "--type",
         "BigQuery Table",
@@ -148,11 +109,12 @@ def test_init_new_list_show_and_global_options(tmp_path: Path) -> None:
     )
 
     source.write_bytes(source.read_bytes() + b"# Schema\r\n\r\nBody bytes.\r\n")
-    body = run_okf("body", "get", "tables/orders", cwd=bundle).stdout
+    body = run_okf("get", "tables/orders", "--fields", "body", cwd=bundle).stdout
     assert body == "\n# Schema\n\nBody bytes.\n"
     shown = json.loads(
         run_okf("list", "--format", "json", "--today", "2026-08-06", cwd=bundle).stdout
     )
+    shown = shown["items"]
     assert shown[0]["id"] == "tables/orders"
     assert shown[0]["trust"] == "unverified"
     assert shown[0]["freshness"] == "fresh"
@@ -160,11 +122,11 @@ def test_init_new_list_show_and_global_options(tmp_path: Path) -> None:
     for value in ("ID", "Type", "Title", "Status", "Trust", "Freshness", "Orders"):
         assert value in listing
 
-    frontmatter = run_okf("meta", "get", "tables/orders", cwd=bundle).stdout
+    frontmatter = run_okf("get", "tables/orders", "--fields", "meta", cwd=bundle).stdout
     assert "type: BigQuery Table" in frontmatter
-    shown_json = json.loads(run_okf("show", "tables/orders", "--format", "json", cwd=bundle).stdout)
-    assert shown_json["frontmatter"]["type"] == "BigQuery Table"
-    assert "Body bytes." in shown_json["body"]
+    shown_json = json.loads(run_okf("get", "tables/orders", "--format", "json", cwd=bundle).stdout)
+    assert shown_json["items"][0]["meta"]["type"] == "BigQuery Table"
+    assert "Body bytes." in shown_json["items"][0]["body"]
 
 
 def test_metadata_mutations_preserve_body_and_unknown_fields(tmp_path: Path) -> None:
@@ -177,60 +139,37 @@ def test_metadata_mutations_preserve_body_and_unknown_fields(tmp_path: Path) -> 
     )
     original_body = concept.read_bytes().split(b"---\n", 2)[2]
 
-    dry_run = run_okf(
-        "meta",
-        "set",
+    args = (
+        "update",
         "notes/example",
-        "generated.at",
-        "2026-08-06",
-        "--type",
-        "date",
-        "--dry-run",
-        cwd=bundle,
+        "--set",
+        "generated.at=2026-08-06",
+        "--add-tag",
+        "one",
+        "--add-tag",
+        "two",
     )
-    assert "+  at: 2026-08-06" in dry_run.stdout
+    dry_run = run_okf(*args, "--dry-run", cwd=bundle)
+    assert "2026-08-06" in dry_run.stdout
     assert b"at:" not in concept.read_bytes()
-
+    run_okf(*args, cwd=bundle)
     run_okf(
-        "meta",
-        "set",
+        "update",
         "notes/example",
-        "generated.at",
-        "2026-08-06",
-        "--type",
-        "date",
+        "--input",
+        "-",
+        stdin=json.dumps({"set": {"enabled": True}, "remove_tags": ["one"]}),
         cwd=bundle,
     )
-    changed = json.loads(
-        run_okf(
-            "meta",
-            "set",
-            "notes/example",
-            "enabled",
-            "true",
-            "--type",
-            "boolean",
-            "--format",
-            "json",
-            cwd=bundle,
-        ).stdout
-    )
-    assert changed == {
-        "id": "notes/example",
-        "key": "enabled",
-        "value": True,
-        "changed": True,
-    }
-    run_okf("tag", "add", "notes/example", "one", "two", "one", cwd=bundle)
-    run_okf("tag", "remove", "notes/example", "missing", cwd=bundle)
     assert concept.read_bytes().split(b"---\n", 2)[2] == original_body
     text = concept.read_text()
     assert "custom: keep # comment" in text
     assert text.index("custom:") < text.index("generated:")
-
-    ambiguous = run_okf("meta", "set", "notes/example", "enabled", "true", cwd=bundle, expected=2)
-    assert "explicit --type" in ambiguous.stderr
-    run_okf("meta", "unset", "notes/example", "type", cwd=bundle, expected=2)
+    meta = json_output("get", "notes/example", cwd=bundle)["items"][0]["meta"]
+    assert meta["generated"]["at"] == "2026-08-06"
+    assert meta["enabled"] is True
+    assert meta["tags"] == ["two"]
+    run_okf("update", "notes/example", "--unset", "type", cwd=bundle, expected=2)
 
 
 def json_output(*arguments: str, cwd: Path) -> Any:
@@ -239,30 +178,30 @@ def json_output(*arguments: str, cwd: Path) -> Any:
 
 def test_mutations_report_id_and_changed_in_json(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
-    planned_concept = json_output("new", "notes/a", "--type", "Note", "--dry-run", cwd=bundle)
+    planned_concept = json_output("create", "notes/a", "--type", "Note", "--dry-run", cwd=bundle)
     assert planned_concept["id"] == "notes/a"
     assert planned_concept["path"] == "notes/a.md"
     assert planned_concept["changed"] is True
     assert "type: Note" in planned_concept["content"]
     assert not (bundle / "notes/a.md").exists()
 
-    run_okf("new", "notes/a", "--type", "Note", cwd=bundle)
+    run_okf("create", "notes/a", "--type", "Note", cwd=bundle)
     concept = bundle / "notes/a.md"
-    planned_tag = json_output("tag", "add", "notes/a", "x", "--dry-run", cwd=bundle)
-    assert planned_tag == {"id": "notes/a", "tags": ["x"], "changed": True}
+    planned_tag = json_output("update", "notes/a", "--add-tag", "x", "--dry-run", cwd=bundle)
+    assert planned_tag["changed"] and planned_tag["id"] == "notes/a"
     assert b"tags" not in concept.read_bytes()
 
-    added = json_output("tag", "add", "notes/a", "x", cwd=bundle)
-    assert added == {"id": "notes/a", "tags": ["x"], "changed": True}
+    added = json_output("update", "notes/a", "--add-tag", "x", cwd=bundle)
+    assert added["changed"] and added["id"] == "notes/a"
     inode = concept.stat().st_ino
-    repeated = json_output("tag", "add", "notes/a", "x", cwd=bundle)
+    repeated = json_output("update", "notes/a", "--add-tag", "x", cwd=bundle)
     assert repeated["changed"] is False
     assert concept.stat().st_ino == inode
 
-    lifecycle = json_output("lifecycle", "set", "notes/a", "status", "draft", cwd=bundle)
-    assert lifecycle == {"id": "notes/a", "key": "status", "value": "draft", "changed": True}
-    cleared = json_output("lifecycle", "unset", "notes/a", "status", cwd=bundle)
-    assert cleared == {"id": "notes/a", "key": "status", "changed": True}
+    lifecycle = json_output("update", "notes/a", "--set", "status=draft", cwd=bundle)
+    assert lifecycle["changed"] and lifecycle["id"] == "notes/a"
+    cleared = json_output("update", "notes/a", "--unset", "status", cwd=bundle)
+    assert cleared["changed"] and cleared["id"] == "notes/a"
 
     moved = json_output("move", "notes/a", "notes/b", cwd=bundle)
     assert (moved["source"], moved["destination"], moved["changed"]) == (
@@ -281,7 +220,7 @@ def body_text(path: Path) -> str:
     return path.read_bytes()[len(frontmatter_bytes(path)) :].decode("utf-8")
 
 
-def test_body_set_round_trips_show_output_and_keeps_frontmatter_bytes(tmp_path: Path) -> None:
+def test_body_update_round_trips_get_output_and_keeps_frontmatter_bytes(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
     concept = write_concept(
         bundle,
@@ -292,14 +231,15 @@ def test_body_set_round_trips_show_output_and_keeps_frontmatter_bytes(tmp_path: 
     original = concept.read_bytes()
     original_frontmatter = frontmatter_bytes(concept)
     draft = tmp_path / "draft.md"
-    draft.write_text(run_okf("body", "get", "worklog/okf", cwd=bundle).stdout, encoding="utf-8")
+    draft.write_text(
+        run_okf("get", "worklog/okf", "--fields", "body", cwd=bundle).stdout, encoding="utf-8"
+    )
 
     unchanged = json.loads(
         run_okf(
-            "body",
-            "set",
+            "update",
             "worklog/okf",
-            "--from-file",
+            "--body-file",
             str(draft),
             "--format",
             "json",
@@ -312,33 +252,40 @@ def test_body_set_round_trips_show_output_and_keeps_frontmatter_bytes(tmp_path: 
     draft.write_text(
         draft.read_text(encoding="utf-8") + "- 같은 날 추가한 항목\n", encoding="utf-8"
     )
-    run_okf("body", "set", "worklog/okf", "--from-file", str(draft), cwd=bundle)
+    run_okf("update", "worklog/okf", "--body-file", str(draft), cwd=bundle)
     assert frontmatter_bytes(concept) == original_frontmatter
     assert body_text(concept) == "\n## 2026-11-03\n\n- earlier\n- 같은 날 추가한 항목\n"
 
-    run_okf("body", "set", "worklog/okf", cwd=bundle, stdin="# Replaced\n\nOnly this.")
+    run_okf(
+        "update", "worklog/okf", "--body-file", "-", cwd=bundle, stdin="# Replaced\n\nOnly this."
+    )
     assert frontmatter_bytes(concept) == original_frontmatter
     assert body_text(concept) == "# Replaced\n\nOnly this."
 
     missing = tmp_path / "missing.md"
-    run_okf("body", "set", "worklog/okf", "--from-file", str(missing), cwd=bundle, expected=3)
+    run_okf("update", "worklog/okf", "--body-file", str(missing), cwd=bundle, expected=3)
 
 
 def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
     concept = write_concept(bundle, "notes/links.md", "type: Note", "See [missing](missing.md).\n")
     original = concept.read_bytes()
-    shown = json.loads(run_okf("show", "notes/links", "--format", "json", cwd=bundle).stdout)
+    shown = json.loads(run_okf("get", "notes/links", "--format", "json", cwd=bundle).stdout)
     read_body = json.loads(
-        run_okf("body", "get", "notes/links", "--format", "json", cwd=bundle).stdout
+        run_okf(
+            "get", "notes/links", "--fields", "body,identity", "--format", "json", cwd=bundle
+        ).stdout
     )
+    shown = shown["items"][0]
+    read_body = read_body["items"][0]
     assert shown["identity"] == read_body["identity"] == hashlib.sha256(original).hexdigest()
     assert read_body["body"] == "See [missing](missing.md).\n"
 
     run_okf(
-        "body",
-        "set",
+        "update",
         "notes/links",
+        "--body-file",
+        "-",
         "--if-match",
         "0" * 64,
         cwd=bundle,
@@ -346,13 +293,20 @@ def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: 
         expected=3,
     )
     dry_run = run_okf(
-        "body", "set", "notes/links", "--dry-run", cwd=bundle, stdin="Proposed line.\n"
+        "update",
+        "notes/links",
+        "--body-file",
+        "-",
+        "--dry-run",
+        cwd=bundle,
+        stdin="Proposed line.\n",
     )
     assert "+Proposed line." in dry_run.stdout
     blocked = run_okf(
-        "body",
-        "set",
+        "update",
         "notes/links",
+        "--body-file",
+        "-",
         "--warnings-as-errors",
         cwd=bundle,
         stdin="See [missing](missing.md).\nAlso [gone](gone.md).\n",
@@ -362,9 +316,10 @@ def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: 
     assert concept.read_bytes() == original
 
     run_okf(
-        "body",
-        "set",
+        "update",
         "notes/links",
+        "--body-file",
+        "-",
         "--warnings-as-errors",
         cwd=bundle,
         stdin="See [missing](missing.md).\nStill fine.\n",
@@ -373,9 +328,10 @@ def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: 
 
     written = json.loads(
         run_okf(
-            "body",
-            "set",
+            "update",
             "notes/links",
+            "--body-file",
+            "-",
             "--if-match",
             hashlib.sha256(concept.read_bytes()).hexdigest(),
             "--format",
@@ -390,12 +346,12 @@ def test_body_guards_identity_new_warnings_dry_run_and_reserved_files(tmp_path: 
         "internal link target does not exist: gone.md"
     ]
 
-    run_okf("body", "set", "index", cwd=bundle, stdin="# Concepts\n", expected=2)
+    run_okf("update", "index", "--body-file", "-", cwd=bundle, stdin="# Concepts\n", expected=2)
 
 
 def search_ids(bundle: Path, *arguments: str) -> list[str]:
     results = json.loads(run_okf("search", *arguments, "--format", "json", cwd=bundle).stdout)
-    items = results["items"] if isinstance(results, dict) else results
+    items = results["items"]
     return [result["id"] for result in items]
 
 
@@ -433,15 +389,19 @@ def test_search_returns_one_record_per_concept_and_lists_matches_on_request(
     arguments = ("search", "needle", "--limit", "1")
     summary = json.loads(run_okf(*arguments, "--format", "json", cwd=bundle).stdout)
     assert summary == {
-        "items": [{"id": "a", "title": "A needle", "match_count": 3}],
+        "items": [{"id": "a", "meta": {"title": "A needle"}, "match_count": 3}],
         "has_more": True,
         "next_offset": 1,
     }
-    untitled = json.loads(run_okf("search", "needle", "--format", "json", cwd=bundle).stdout)[1]
-    assert untitled == {"id": "b", "title": None, "match_count": 1}
+    untitled = json.loads(run_okf("search", "needle", "--format", "json", cwd=bundle).stdout)[
+        "items"
+    ][1]
+    assert untitled == {"id": "b", "match_count": 1}
 
     detailed = json.loads(
-        run_okf(*arguments, "--with-matches", "--format", "json", cwd=bundle).stdout
+        run_okf(
+            *arguments, "--fields", "id,match_count,matches", "--format", "json", cwd=bundle
+        ).stdout
     )["items"]
     assert detailed[0]["match_count"] == 3
     assert [match["field"] for match in detailed[0]["matches"]] == ["title", "body", "body"]
@@ -450,7 +410,10 @@ def test_search_returns_one_record_per_concept_and_lists_matches_on_request(
     table = run_okf(*arguments, cwd=bundle).stdout
     assert "+2 more" in table
     assert "Second needle" not in table
-    assert "Second needle" in run_okf(*arguments, "--with-matches", cwd=bundle).stdout
+    assert (
+        "Second needle"
+        in run_okf(*arguments, "--fields", "id,match_count,matches", cwd=bundle).stdout
+    )
 
 
 def test_search_limit_keeps_the_top_concepts_and_notes_the_rest(tmp_path: Path) -> None:
@@ -482,10 +445,9 @@ def test_search_limit_keeps_the_top_concepts_and_notes_the_rest(tmp_path: Path) 
 PAGINATED_COMMANDS = (
     ("list",),
     ("search", "needle"),
-    ("tag", "list"),
-    ("source", "list", "notes/a"),
-    ("links", "outgoing", "notes/a"),
-    ("links", "backlinks", "notes/b"),
+    ("tags",),
+    ("links", "notes/a"),
+    ("links", "notes/b", "--direction", "incoming"),
 )
 
 
@@ -512,7 +474,7 @@ def pagination_bundle(tmp_path: Path) -> Path:
 
 
 @pytest.mark.parametrize("command", PAGINATED_COMMANDS)
-def test_listing_pages_preserve_items_and_legacy_json(
+def test_listing_pages_preserve_items_in_envelope(
     pagination_bundle: Path, command: tuple[str, ...]
 ) -> None:
     def fetch(*options: str) -> Any:
@@ -520,9 +482,9 @@ def test_listing_pages_preserve_items_and_legacy_json(
         assert result.stderr == ""
         return json.loads(result.stdout)
 
-    complete = fetch()
-    assert isinstance(complete, list)
-    assert len(complete) == (4 if command == ("tag", "list") else 3)
+    complete = fetch()["items"]
+    assert fetch() == {"items": complete, "has_more": False, "next_offset": None}
+    assert len(complete) == (4 if command == ("tags",) else 3)
 
     first = fetch("--limit", "2")
     assert first == {"items": complete[:2], "has_more": True, "next_offset": 2}
@@ -543,10 +505,10 @@ def test_listing_pages_preserve_items_and_legacy_json(
 @pytest.mark.parametrize("command", PAGINATED_COMMANDS)
 def test_listing_pages_handle_empty_results(tmp_path: Path, command: tuple[str, ...]) -> None:
     bundle = init_bundle(tmp_path)
-    if command[0] in ("source", "links"):
+    if command[0] == "links":
         write_concept(bundle, "notes/a.md", "type: Note")
         write_concept(bundle, "notes/b.md", "type: Note")
-    assert json.loads(run_okf(*command, "--format", "json", cwd=bundle).stdout) == []
+    assert json.loads(run_okf(*command, "--format", "json", cwd=bundle).stdout)["items"] == []
     result = run_okf(*command, "--limit", "1", "--format", "json", cwd=bundle)
     assert json.loads(result.stdout) == {"items": [], "has_more": False, "next_offset": None}
     assert result.stderr == ""
@@ -577,11 +539,10 @@ def test_listing_pages_reject_invalid_options(
     (
         (("list",), 1, "notes/b", "notes/c"),
         (("search", "needle"), 1, "notes/b", "notes/c"),
-        (("tag", "list"), 1, "beta", "gamma"),
-        (("tag", "list", "--counts"), 1, "beta", "gamma"),
-        (("source", "list", "notes/a"), 1, "https://example.test/x", "https://example.test/y"),
-        (("links", "outgoing", "notes/a"), 1, "b.md", "c.md"),
-        (("links", "backlinks", "notes/b"), 1, "notes/a", "notes/c"),
+        (("tags",), 1, "beta", "gamma"),
+        (("tags", "--counts"), 1, "beta", "gamma"),
+        (("links", "notes/a"), 1, "b.md", "c.md"),
+        (("links", "notes/b", "--direction", "incoming"), 1, "notes/a", "notes/c"),
     ),
 )
 def test_listing_text_pages_include_continuation(
@@ -634,8 +595,7 @@ def test_listing_pages_apply_filters_before_offsets_and_preserve_tag_counts(
     )
     assert [item["id"] for item in json.loads(searched.stdout)["items"]] == ["notes/b"]
     tags = run_okf(
-        "tag",
-        "list",
+        "tags",
         "notes",
         "--counts",
         "--limit",
@@ -657,7 +617,8 @@ def test_search_pages_keep_all_matches_of_each_selected_concept(pagination_bundl
     result = run_okf(
         "search",
         "needle",
-        "--with-matches",
+        "--fields",
+        "id,match_count,matches",
         "--limit",
         "1",
         "--format",
@@ -671,19 +632,18 @@ def test_search_pages_keep_all_matches_of_each_selected_concept(pagination_bundl
         "First needle.",
         "Second needle.",
     ]
-    text_page = run_okf("search", "needle", "--with-matches", "--limit", "1", cwd=pagination_bundle)
+    text_page = run_okf(
+        "search",
+        "needle",
+        "--fields",
+        "id,match_count,matches",
+        "--limit",
+        "1",
+        cwd=pagination_bundle,
+    )
     assert "First needle." in text_page.stdout
     assert "Second needle." in text_page.stdout
     assert "Other needle." not in text_page.stdout
-
-
-def test_source_pagination_rejects_non_list_without_changing_legacy_read(tmp_path: Path) -> None:
-    bundle = init_bundle(tmp_path)
-    write_concept(bundle, "invalid.md", "type: Note\nsources: invalid")
-    legacy = run_okf("source", "list", "invalid", "--format", "json", cwd=bundle)
-    assert json.loads(legacy.stdout) == "invalid"
-    result = run_okf("source", "list", "invalid", "--limit", "1", cwd=bundle, expected=3)
-    assert "sources field is not a list" in result.stderr
 
 
 def test_tag_list_supports_paths_counts_and_json(tmp_path: Path) -> None:
@@ -701,35 +661,35 @@ def test_tag_list_supports_paths_counts_and_json(tmp_path: Path) -> None:
     write_concept(bundle, "overview.md", "type: Note\ntags:\n- global")
     write_concept(bundle, "untagged.md", "type: Note")
 
-    listed = run_okf("tag", "list", cwd=bundle)
+    listed = run_okf("tags", cwd=bundle)
     assert listed.stdout == "analytics\nglobal\nsales\nshared\n"
 
-    scoped = run_okf("tag", "list", "teams", "--format", "json", cwd=bundle)
-    assert scoped.stdout == '["analytics","sales","shared"]\n'
+    scoped = run_okf("tags", "teams", "--format", "json", cwd=bundle)
+    assert json.loads(scoped.stdout)["items"] == ["analytics", "sales", "shared"]
 
-    counted = run_okf("tag", "list", "--counts", "--format", "json", cwd=bundle)
-    assert json.loads(counted.stdout) == [
+    counted = run_okf("tags", "--counts", "--format", "json", cwd=bundle)
+    assert json.loads(counted.stdout)["items"] == [
         {"tag": "analytics", "count": 1},
         {"tag": "global", "count": 1},
         {"tag": "sales", "count": 1},
         {"tag": "shared", "count": 2},
     ]
 
-    counted_text = run_okf("tag", "list", "--counts", cwd=bundle).stdout
+    counted_text = run_okf("tags", "--counts", cwd=bundle).stdout
     for value in ("Tag", "Count", "analytics", "global", "sales", "shared", "2"):
         assert value in counted_text
 
     empty_parent = tmp_path / "empty"
     empty_parent.mkdir()
     empty_bundle = init_bundle(empty_parent)
-    assert run_okf("tag", "list", cwd=empty_bundle).stdout == ""
-    assert json.loads(run_okf("tag", "list", "--format", "json", cwd=empty_bundle).stdout) == []
+    assert run_okf("tags", cwd=empty_bundle).stdout == ""
+    assert json.loads(run_okf("tags", "--format", "json", cwd=empty_bundle).stdout)["items"] == []
 
 
 def test_provenance_verification_lifecycle_and_filters(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
     run_okf(
-        "new",
+        "create",
         "metric",
         "--type",
         "Metric",
@@ -773,11 +733,10 @@ def test_provenance_verification_lifecycle_and_filters(tmp_path: Path) -> None:
         "2026-07-02T00:00:00Z",
         cwd=bundle,
     )
-    run_okf("lifecycle", "set", "metric", "status", "stable", cwd=bundle)
-    run_okf("lifecycle", "set", "metric", "stale_after", "2026-08-01", cwd=bundle)
-    run_okf("lifecycle", "set", "metric", "status", "archived", cwd=bundle, expected=2)
-    run_okf("lifecycle", "set", "metric", "stale_after", "next week", cwd=bundle, expected=2)
-    run_okf("lifecycle", "set", "metric", "owner", "data", cwd=bundle, expected=2)
+    run_okf("update", "metric", "--set", "status=stable", cwd=bundle)
+    run_okf("update", "metric", "--set", "stale_after=2026-08-01", cwd=bundle)
+    run_okf("update", "metric", "--set", "status=archived", cwd=bundle, expected=2)
+    run_okf("update", "metric", "--set", "stale_after=next week", cwd=bundle, expected=2)
 
     records = json.loads(
         run_okf(
@@ -792,15 +751,18 @@ def test_provenance_verification_lifecycle_and_filters(tmp_path: Path) -> None:
             cwd=bundle,
         ).stdout
     )
+    records = records["items"]
     assert [record["id"] for record in records] == ["metric"]
-    assert records[0]["stale_after"] == "2026-08-01"
+    assert records[0]["meta"]["stale_after"] == "2026-08-01"
     assert records[0]["latest_verification"].startswith("2026-07-02")
 
-    run_okf("lifecycle", "unset", "metric", "stale_after", cwd=bundle)
-    metadata = json.loads(run_okf("meta", "get", "metric", "--format", "json", cwd=bundle).stdout)
+    run_okf("update", "metric", "--unset", "stale_after", cwd=bundle)
+    metadata = json_output("get", "metric", "--fields", "meta", cwd=bundle)["items"][0]["meta"]
     assert "stale_after" not in metadata
     assert metadata["status"] == "stable"
-    sources = json.loads(run_okf("source", "list", "metric", "--format", "json", cwd=bundle).stdout)
+    sources = json_output("get", "metric", "--fields", "meta.sources", cwd=bundle)["items"][0][
+        "meta"
+    ]["sources"]
     assert sources[0]["usage_window"] == {"from": "2026-01-01", "to": "2026-06-30"}
 
 
@@ -814,7 +776,7 @@ def test_trust_counts_only_verification_records(tmp_path: Path) -> None:
     ):
         write_concept(bundle, f"{name}.md", f"type: Note\n{verified}", "\n# Note\n")
     records = json.loads(run_okf("list", "--format", "json", cwd=bundle).stdout)
-    assert {record["id"]: record["trust"] for record in records} == {
+    assert {record["id"]: record["trust"] for record in records["items"]} == {
         "empty": "unverified",
         "human": "human-reviewed",
         "machine": "machine-confirmed",
@@ -829,7 +791,7 @@ def test_scoped_validation_reports_links_to_deprecated_concepts_outside_scope(
     write_concept(bundle, "old.md", "type: Note\nstatus: deprecated", "\n# Old\n")
     write_concept(bundle, "sub/new.md", "type: Note", "\n# New\n\n[old](../old.md)\n")
     for scope in ((), ("sub",), ("sub/new",)):
-        validation = json.loads(run_okf("validate", *scope, "--format", "json", cwd=bundle).stdout)
+        validation = json.loads(run_okf("check", *scope, "--format", "json", cwd=bundle).stdout)
         assert [
             item["file"]
             for item in validation["diagnostics"]
@@ -856,43 +818,43 @@ def test_search_links_citations_and_validation_exit_codes(tmp_path: Path) -> Non
         "[broken](missing.md)\n\n[^used]: Evidence\n",
     )
     results = json.loads(
-        run_okf("search", "needle", "--with-matches", "--format", "json", cwd=bundle).stdout
+        run_okf(
+            "search", "needle", "--fields", "id,match_count,matches", "--format", "json", cwd=bundle
+        ).stdout
     )
-    body_match = next(match for match in results[0]["matches"] if match["field"] == "body")
+    body_match = next(match for match in results["items"][0]["matches"] if match["field"] == "body")
     assert body_match["line"] == 12
     search_table = run_okf("search", "needle", cwd=bundle).stdout
     for value in ("Location", "Field", "Match", "Needle"):
         assert value in search_table
 
-    outgoing = json.loads(
-        run_okf("links", "outgoing", "source", "--format", "json", cwd=bundle).stdout
-    )
-    assert [record["destination"] for record in outgoing] == ["target.md", "missing.md"]
-    assert outgoing[0]["line"] == 12
-    for action, concept in (("outgoing", "source"), ("backlinks", "target")):
-        links_table = run_okf("links", action, concept, cwd=bundle).stdout
+    outgoing = json.loads(run_okf("links", "source", "--format", "json", cwd=bundle).stdout)
+    assert [record["destination"] for record in outgoing["items"]] == ["target.md", "missing.md"]
+    assert outgoing["items"][0]["line"] == 12
+    for action, concept in (("outgoing", "source"), ("incoming", "target")):
+        links_table = run_okf("links", concept, "--direction", action, cwd=bundle).stdout
         for value in ("Source", "Destination", "Resolved", "target.md"):
             assert value in links_table
-    diagnostics = json.loads(run_okf("links", "check", "--format", "json", cwd=bundle).stdout)[
-        "diagnostics"
-    ]
+    diagnostics = json.loads(
+        run_okf("check", "--only", "links", "--format", "json", cwd=bundle).stdout
+    )["diagnostics"]
     assert [item["code"] for item in diagnostics] == ["broken-link"]
-    run_okf("links", "check", "--warnings-as-errors", cwd=bundle, expected=1)
+    run_okf("check", "--only", "links", "--warnings-as-errors", cwd=bundle, expected=1)
 
-    citations = json.loads(run_okf("citations", "check", "--format", "json", cwd=bundle).stdout)[
-        "diagnostics"
-    ]
+    citations = json.loads(
+        run_okf("check", "--only", "citations", "--format", "json", cwd=bundle).stdout
+    )["diagnostics"]
     assert any(item["code"] == "unused-source" for item in citations)
     validation = json.loads(
-        run_okf("validate", "--format", "json", "--today", "2026-08-06", cwd=bundle).stdout
+        run_okf("check", "--format", "json", "--today", "2026-08-06", cwd=bundle).stdout
     )
     assert validation["valid"] is True
     assert validation["warnings"] >= 2
-    one_concept = json.loads(run_okf("validate", "target", "--format", "json", cwd=bundle).stdout)
+    one_concept = json.loads(run_okf("check", "target", "--format", "json", cwd=bundle).stdout)
     assert one_concept["valid"] is True
 
     (bundle / "invalid.md").write_text("No frontmatter.\n", encoding="utf-8")
-    invalid = json.loads(run_okf("validate", "--format", "json", cwd=bundle, expected=1).stdout)
+    invalid = json.loads(run_okf("check", "--format", "json", cwd=bundle, expected=1).stdout)
     assert invalid["valid"] is False
     assert any(item["code"] == "invalid-frontmatter" for item in invalid["diagnostics"])
 
@@ -956,7 +918,7 @@ def test_move_dry_run_and_transactional_rewrites(tmp_path: Path) -> None:
     assert "[item](../new/item.md?raw=1#section)" in incoming_text
     assert "[Item](/new/item.md)" in (bundle / "index.md").read_text()
     assert not list(bundle.glob(".okf-transaction-*"))
-    run_okf("validate", cwd=bundle)
+    run_okf("check", cwd=bundle)
 
 
 def test_validate_and_move_agree_on_path_valued_fields(tmp_path: Path) -> None:
@@ -970,7 +932,7 @@ def test_validate_and_move_agree_on_path_valued_fields(tmp_path: Path) -> None:
         "sources:\n  - resource: notes.v2-final\n  - resource: ../assets/missing.png",
         "\n# Item\n",
     )
-    validation = json.loads(run_okf("validate", "--format", "json", cwd=bundle).stdout)
+    validation = json.loads(run_okf("check", "--format", "json", cwd=bundle).stdout)
     assert [
         item["field"] for item in validation["diagnostics"] if item["code"] == "missing-path-target"
     ] == ["sources[1].resource"]
@@ -1003,7 +965,7 @@ def test_move_rewrites_existing_files_the_path_shape_rule_misses(tmp_path: Path)
     assert "- resource: ../a/model.safetensors" in moved
     assert "- resource: ../a/app.code-workspace" in moved
     assert "- resource: notes.v2-final" in moved
-    validation = json.loads(run_okf("validate", "--format", "json", cwd=bundle).stdout)
+    validation = json.loads(run_okf("check", "--format", "json", cwd=bundle).stdout)
     assert not [item for item in validation["diagnostics"] if item["code"] == "missing-path-target"]
 
 
@@ -1028,7 +990,7 @@ def test_move_keeps_rewritten_destinations_valid_markdown(tmp_path: Path) -> Non
 
     run_okf("move", "my dir/spaced", "spaced", cwd=bundle)
     assert "[other](my%20dir/other.md)" in (bundle / "spaced.md").read_text(encoding="utf-8")
-    run_okf("validate", cwd=bundle)
+    run_okf("check", cwd=bundle)
 
 
 def test_relationship_checks_report_the_validation_diagnostic_shape(tmp_path: Path) -> None:
@@ -1040,13 +1002,13 @@ def test_relationship_checks_report_the_validation_diagnostic_shape(tmp_path: Pa
         "\n[broken](missing.md)\n",
     )
     keys = {"severity", "code", "file", "message", "field", "line"}
-    for command in (("links", "check"), ("citations", "check")):
+    for command in (("check", "--only", "links"), ("check", "--only", "citations")):
         diagnostics = json.loads(run_okf(*command, "--format", "json", cwd=bundle).stdout)[
             "diagnostics"
         ]
         assert diagnostics
         assert all(set(item) == keys for item in diagnostics)
-    assert run_okf("citations", "check", cwd=bundle).stdout == (
+    assert run_okf("check", "--only", "citations", cwd=bundle).stdout == (
         "warning: note: source ID is not referenced by a body footnote: unused\n"
     )
 
@@ -1073,7 +1035,7 @@ def test_next_mutation_recovers_interrupted_move(tmp_path: Path) -> None:
     created.parent.mkdir()
     created.write_text("partial destination", encoding="utf-8")
 
-    result = run_okf("tag", "add", "item", "recovered", cwd=bundle)
+    result = run_okf("update", "item", "--add-tag", "recovered", cwd=bundle)
     assert "recovered interrupted transaction" in result.stderr
     assert "Original body." in concept.read_text()
     assert "- recovered" in concept.read_text()
@@ -1083,13 +1045,13 @@ def test_next_mutation_recovers_interrupted_move(tmp_path: Path) -> None:
 
 def test_reserved_and_escape_paths_are_usage_errors(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
-    run_okf("new", "index", "--type", "Note", cwd=bundle, expected=2)
-    run_okf("new", "../outside", "--type", "Note", cwd=bundle, expected=2)
-    run_okf("show", "missing", cwd=bundle, expected=3)
+    run_okf("create", "index", "--type", "Note", cwd=bundle, expected=2)
+    run_okf("create", "../outside", "--type", "Note", cwd=bundle, expected=2)
+    run_okf("get", "missing", cwd=bundle, expected=3)
 
     dotted = json.loads(
         run_okf(
-            "new",
+            "create",
             "release.v1",
             "--type",
             "Note",
@@ -1119,7 +1081,7 @@ def test_reserved_and_attested_computation_structure(tmp_path: Path) -> None:
     (bundle / "log.md").write_text(
         "# Directory Update Log\n\n## August 6\n* Updated.\n", encoding="utf-8"
     )
-    result = json.loads(run_okf("validate", "--format", "json", cwd=bundle, expected=1).stdout)
+    result = json.loads(run_okf("check", "--format", "json", cwd=bundle, expected=1).stdout)
     codes = {item["code"] for item in result["diagnostics"]}
     assert "invalid-inline-computation" in codes
     assert "invalid-log-date" in codes
@@ -1134,9 +1096,12 @@ def test_code_spans_are_not_links(tmp_path: Path) -> None:
         "type: Note",
         "\nUse `[label](target.md)` syntax. See [other](other.md).\n",
     )
-    assert json.loads(run_okf("links", "check", "--format", "json", cwd=bundle).stdout) == {
-        "diagnostics": []
-    }
+    assert (
+        json.loads(run_okf("check", "--only", "links", "--format", "json", cwd=bundle).stdout)[
+            "diagnostics"
+        ]
+        == []
+    )
     plan = json.loads(
         run_okf("move", "a/doc", "b/doc", "--dry-run", "--format", "json", cwd=bundle).stdout
     )
@@ -1160,16 +1125,16 @@ def test_move_rewrites_crlf_files_as_lf(tmp_path: Path) -> None:
     assert (bundle / "a/index.md").read_bytes() == b"# A\n\n[doc](../b/doc.md)\n"
 
 
-def test_frontmatter_commands_write_lf_while_body_set_keeps_bytes(tmp_path: Path) -> None:
+def test_frontmatter_commands_write_lf_while_body_update_keeps_bytes(tmp_path: Path) -> None:
     bundle = init_bundle(tmp_path)
     crlf = b"---\r\ntype: Note\r\n---\r\n# Note\r\n\r\nBody.\r\n"
     note = bundle / "note.md"
     note.write_bytes(crlf)
-    run_okf("tag", "add", "note", "draft", cwd=bundle)
+    run_okf("update", "note", "--add-tag", "draft", cwd=bundle)
     assert note.read_bytes() == b"---\ntype: Note\ntags:\n- draft\n---\n# Note\n\nBody.\n"
 
     note.write_bytes(crlf)
-    run_okf("body", "set", "note", cwd=bundle, stdin="# Note\r\n\r\nNew body.\r\n")
+    run_okf("update", "note", "--body-file", "-", cwd=bundle, stdin="# Note\r\n\r\nNew body.\r\n")
     assert note.read_bytes() == b"---\r\ntype: Note\r\n---\r\n# Note\r\n\r\nNew body.\r\n"
 
 
@@ -1181,10 +1146,8 @@ def test_reference_definitions_follow_commonmark(tmp_path: Path) -> None:
         "type: Note",
         "\n> [q]\n>\n> [q]: quoted.md\n\n[x][d]\n\n[d]: first.md\n[d]: second.md\n",
     )
-    outgoing = json.loads(
-        run_okf("links", "outgoing", "doc", "--format", "json", cwd=bundle).stdout
-    )
-    assert [record["destination"] for record in outgoing] == ["quoted.md", "first.md"]
+    outgoing = json.loads(run_okf("links", "doc", "--format", "json", cwd=bundle).stdout)
+    assert [record["destination"] for record in outgoing["items"]] == ["quoted.md", "first.md"]
 
 
 def test_footnotes_keep_label_case_and_ignore_code_spans(tmp_path: Path) -> None:
@@ -1196,9 +1159,12 @@ def test_footnotes_keep_label_case_and_ignore_code_spans(tmp_path: Path) -> None
         "  - id: Other\n    resource: https://example.test/other",
         "\nDefined[^Policy] and undefined[^Other], not `[^Ghost]`.\n\n[^Policy]: Evidence\n",
     )
-    assert json.loads(run_okf("citations", "check", "--format", "json", cwd=bundle).stdout) == {
-        "diagnostics": []
-    }
+    assert (
+        json.loads(run_okf("check", "--only", "citations", "--format", "json", cwd=bundle).stdout)[
+            "diagnostics"
+        ]
+        == []
+    )
 
 
 def test_reserved_files_are_checked_by_markdown_structure(tmp_path: Path) -> None:
@@ -1209,7 +1175,7 @@ def test_reserved_files_are_checked_by_markdown_structure(tmp_path: Path) -> Non
     (bundle / "log.md").write_text(
         "Directory Log\n=============\n\n## 2026-01-02\n", encoding="utf-8"
     )
-    validation = json.loads(run_okf("validate", "--format", "json", cwd=bundle, expected=1).stdout)
+    validation = json.loads(run_okf("check", "--format", "json", cwd=bundle, expected=1).stdout)
     assert [(item["file"], item["code"]) for item in validation["diagnostics"]] == [
         ("index.md", "invalid-index")
     ]
@@ -1224,5 +1190,133 @@ def test_adjacent_footnote_definitions_are_separate(tmp_path: Path) -> None:
         "  - id: b\n    resource: https://example.test/b",
         "\nText[^a] and[^b].\n\n[^a]: Source A\n[^b]: Source B\n[^a]: Again\n",
     )
-    citations = json.loads(run_okf("citations", "check", "--format", "json", cwd=bundle).stdout)
+    citations = json.loads(
+        run_okf("check", "--only", "citations", "--format", "json", cwd=bundle).stdout
+    )
     assert [item["code"] for item in citations["diagnostics"]] == ["duplicate-footnote-definition"]
+
+
+def test_projected_batch_reads_are_ordered_and_guarded(tmp_path: Path) -> None:
+    root = init_bundle(tmp_path)
+    for name in ("a", "b"):
+        run_okf(
+            "create",
+            name,
+            "--type",
+            "Note",
+            "--input",
+            "-",
+            stdin=json.dumps(
+                {"body": f"private {name}", "set": {"custom.owner": name, "custom.secret": True}}
+            ),
+            cwd=root,
+        )
+    page = json_output("list", "--fields", "id,identity,meta.custom.owner,meta.absent", cwd=root)
+    assert [item["meta"] for item in page["items"]] == [
+        {"custom": {"owner": i}} for i in ("a", "b")
+    ]
+    request = {
+        "items": [{"id": i["id"], "identity": i["identity"]} for i in reversed(page["items"])]
+    }
+    args = ("get", "--input", "-", "--format", "json", "--fields", "id,body")
+    result = run_okf(*args, stdin=json.dumps(request), cwd=root)
+    expected = [{"id": name, "body": f"private {name}"} for name in ("b", "a")]
+    assert json.loads(result.stdout)["items"] == expected
+    assert json_output("get", "b", "a", "--fields", "id,body", cwd=root)["items"] == expected
+    run_okf("update", "a", "--set", "custom.owner=changed", cwd=root)
+    mismatch = run_okf(*args, stdin=json.dumps(request), cwd=root, expected=3)
+    assert mismatch.stdout == ""
+    assert json.loads(mismatch.stderr)["error"]["code"] == "IDENTITY_MISMATCH"
+    assert "private" not in mismatch.stderr
+
+
+def test_atomic_update_and_conflicts(tmp_path: Path) -> None:
+    root = init_bundle(tmp_path)
+    run_okf(
+        "create",
+        "a",
+        "--type",
+        "Note",
+        "--tag",
+        "first",
+        "--body-file",
+        "-",
+        stdin="original",
+        cwd=root,
+    )
+    original = (root / "a.md").read_bytes()
+    args = (
+        "update",
+        "a",
+        "--body-file",
+        "-",
+        "--set",
+        "title=New",
+        "--remove-tag",
+        "first",
+        "--add-tag",
+        "next",
+        "--if-match",
+        hashlib.sha256(original).hexdigest(),
+    )
+    run_okf(*args, "--warnings-as-errors", stdin="[gone](gone.md)", cwd=root, expected=1)
+    assert (root / "a.md").read_bytes() == original
+    run_okf(*args, stdin="updated", cwd=root)
+    run_okf(*args, stdin="overwrite", cwd=root, expected=3)
+    item = json_output("get", "a", cwd=root)["items"][0]
+    assert item["body"] == "updated"
+    assert item["meta"] == {"type": "Note", "title": "New", "tags": ["next"]}
+    for payload in (
+        {"set": {"a": 1, "a.b": "x"}},
+        {"set": {"status": "bad"}},
+        {"body": None},
+        {"unknown": "x"},
+        {"unset": ["type"]},
+        {"if_match": None, "body": "x"},
+    ):
+        result = run_okf(
+            "update",
+            "a",
+            "--input",
+            "-",
+            "--format",
+            "json",
+            stdin=json.dumps(payload),
+            cwd=root,
+            expected=2,
+        )
+        assert json.loads(result.stderr)["error"]["code"] == "USAGE_ERROR"
+    assert json_output("get", "a", cwd=root)["items"][0] == item
+
+
+def test_search_scope_and_input_fields_are_independent_of_projection(tmp_path: Path) -> None:
+    root = init_bundle(tmp_path)
+    for name in ("project/a", "other/b"):
+        write_concept(
+            root, name + ".md", "type: Note\ntitle: Needle\ncustom: {code: ref}", "needle"
+        )
+    args = ("search", "needle", "--path", "project", "--in", "meta.title", "--fields", "id,matches")
+    row = json_output(*args, cwd=root)["items"][0]
+    assert set(row) == {"id", "matches"}
+    assert row["id"] == "project/a"
+    assert [hit["field"] for hit in row["matches"]] == ["title"]
+    assert search_ids(root, "ref", "--in", "meta.custom.code") == ["other/b", "project/a"]
+    assert search_ids(root, "needle", "--in", "meta.description") == []
+    run_okf("search", "needle", "--path", "../outside", cwd=root, expected=2)
+    run_okf("get", "project/a", "--fields", "matches", cwd=root, expected=2)
+
+
+def test_both_directions_show_each_link_once_and_checks_share_a_scope(tmp_path: Path) -> None:
+    root = init_bundle(tmp_path)
+    write_concept(root, "a.md", "type: Note", "[a](a.md) [b](b.md) [missing](missing.md)")
+    write_concept(root, "b.md", "type: Note", "[a](a.md)")
+    links = json_output("links", "a", "--direction", "both", cwd=root)["items"]
+    assert [(item["source"], item["destination"]) for item in links] == [
+        ("a", "a.md"),
+        ("a", "b.md"),
+        ("a", "missing.md"),
+        ("b", "a.md"),
+    ]
+    checks = json_output("check", "a", "--only", "links,citations", cwd=root)
+    assert [item["code"] for item in checks["diagnostics"]] == ["broken-link"]
+    assert not json_output("check", "b", "--only", "links,citations", cwd=root)["diagnostics"]
