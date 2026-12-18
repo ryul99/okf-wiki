@@ -20,6 +20,7 @@ from okf_cli.metadata import (
 )
 from okf_cli.model import (
     Document,
+    FrontmatterMode,
     concept_id,
     concept_path,
     iter_concepts,
@@ -159,12 +160,20 @@ def project(
 
 
 def get(
-    root: Path, requested: Sequence[Target], selected: Sequence[str], today: date
+    root: Path,
+    requested: Sequence[Target],
+    selected: Sequence[str],
+    today: date,
+    *,
+    preserve_format: bool,
 ) -> list[dict[str, Any]]:
     result = []
+    mode: FrontmatterMode = "roundtrip" if preserve_format else "plain"
+    if set(selected) <= {"id", "identity", "body", "raw"}:
+        mode = "skip"
     for target in requested:
         path = concept_path(root, target.id, allow_reserved=True)
-        doc = parse_document(path)
+        doc = parse_document(path, mode=mode)
         if target.identity is not None and target.identity != doc.identity:
             raise IdentityMismatch(target.id)
         result.append(project(doc, concept_id(root, path), selected, today))
@@ -236,10 +245,12 @@ def query(
     today: date,
     filters: Filters,
     search: Search | None = None,
+    *,
+    preserve_format: bool,
 ) -> list[dict[str, Any]]:
     rows = []
     for file in iter_concepts(root, target_path(root, path)):
-        doc = parse_document(file)
+        doc = parse_document(file, mode="roundtrip" if preserve_format else "plain")
         if doc.frontmatter is None or not filters.matches(doc.frontmatter, today):
             continue
         name = concept_id(root, file)

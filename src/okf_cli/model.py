@@ -9,7 +9,7 @@ import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap
@@ -99,15 +99,31 @@ class Document:
         return b"---\n" + yaml_bytes + b"---\n" + to_lf(self.body)
 
 
-def parse_document(path: Path) -> Document:
+FrontmatterMode = Literal["roundtrip", "plain", "skip"]
+
+
+def _load_frontmatter(text: str, mode: FrontmatterMode) -> Any:
+    # Anchors, explicit tags and merges can change values or key order with the safe loader.
+    if mode == "plain" and not any(marker in text for marker in ("&", "!", "<<")):
+        try:
+            value = YAML(typ="safe").load(text)
+        except YAMLError:
+            # The C scanner rejects some valid YAML accepted by the round-trip parser.
+            pass
+        else:
+            return CommentedMap(value) if isinstance(value, dict) else value
+    return _yaml().load(text)
+
+
+def parse_document(path: Path, *, mode: FrontmatterMode = "roundtrip") -> Document:
     try:
         raw = path.read_bytes()
     except OSError as exc:
         raise OperationalError(f"cannot read {path}: {exc}") from exc
-    return parse_bytes(path, raw)
+    return parse_bytes(path, raw, mode=mode)
 
 
-def parse_bytes(path: Path, raw: bytes) -> Document:
+def parse_bytes(path: Path, raw: bytes, *, mode: FrontmatterMode = "roundtrip") -> Document:
     if not raw.startswith(b"---\n") and not raw.startswith(b"---\r\n"):
         return Document(path, raw, None, raw, b"")
 
@@ -123,9 +139,11 @@ def parse_bytes(path: Path, raw: bytes) -> Document:
 
     close_start = sum(len(line) for line in lines[:closing])
     body_start = close_start + len(lines[closing])
+    if mode == "skip":
+        return Document(path, raw, None, raw[body_start:], raw[:body_start])
     yaml_raw = raw[yaml_start:close_start]
     try:
-        parsed = _yaml().load(yaml_raw.decode("utf-8"))
+        parsed = _load_frontmatter(yaml_raw.decode("utf-8"), mode)
     except (UnicodeDecodeError, YAMLError) as exc:
         return Document(path, raw, None, raw[body_start:], raw[:body_start], f"invalid YAML: {exc}")
     if parsed is None:

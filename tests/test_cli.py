@@ -1196,6 +1196,57 @@ def test_adjacent_footnote_definitions_are_separate(tmp_path: Path) -> None:
     assert [item["code"] for item in citations["diagnostics"]] == ["duplicate-footnote-definition"]
 
 
+def test_body_projection_preserves_boundaries_and_full_file_identity(tmp_path: Path) -> None:
+    files = {
+        "note": (b"---\r\ntype: Note\r\n---\r\n", b"first\r\n---\r\nlast"),
+        "broken": (b"---\ntags: [\n---\n", b"still a body"),
+        "undecodable": (b"---\ntitle: \xff\n---\n", b"text"),
+        "unclosed": (b"", b"---\ntype: Note\n"),
+        "log": (b"", b"no frontmatter\n"),
+    }
+    for name, (prefix, body) in files.items():
+        (tmp_path / f"{name}.md").write_bytes(prefix + body)
+
+    page = json_output("get", *files, "--fields", "id,identity,body", cwd=tmp_path)
+    assert page["items"] == [
+        {"id": name, "identity": hashlib.sha256(prefix + body).hexdigest(), "body": body.decode()}
+        for name, (prefix, body) in files.items()
+    ]
+
+
+def test_read_projections_agree_on_yaml_values_and_skip_invalid_concepts(tmp_path: Path) -> None:
+    write_concept(
+        tmp_path,
+        "note.md",
+        "type: Note\ntitle: '0123'  # keep quotes\ntags: [yes, on]\n"
+        "custom: {code: 0123, enabled: true, date: 2026-01-02}",
+    )
+    write_concept(tmp_path, "flow.md", "type: Note\ntags: [ref:one]")
+    write_concept(tmp_path, "tagged.md", "type: Note\ncustom: !local value")
+    write_concept(tmp_path, "broken.md", "type: Note\ntype: Duplicate")
+    expected = [
+        {"id": "flow", "meta": {"type": "Note", "tags": ["ref:one"]}},
+        {
+            "id": "note",
+            "meta": {
+                "type": "Note",
+                "title": "0123",
+                "tags": ["yes", "on"],
+                "custom": {"code": 123, "enabled": True, "date": "2026-01-02"},
+            },
+        },
+        {"id": "tagged", "meta": {"type": "Note", "custom": "value"}},
+    ]
+    for command in (
+        ("list",),
+        ("search", "Note", "--in", "meta.type"),
+        ("get", "flow", "note", "tagged"),
+    ):
+        assert json_output(*command, "--fields", "id,meta", cwd=tmp_path)["items"] == expected
+    text = run_okf("get", "note", "--fields", "meta", cwd=tmp_path).stdout
+    assert "title: '0123'  # keep quotes" in text
+
+
 def test_projected_batch_reads_are_ordered_and_guarded(tmp_path: Path) -> None:
     root = init_bundle(tmp_path)
     for name in ("a", "b"):

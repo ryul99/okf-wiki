@@ -17,7 +17,7 @@ def cmd_tags(args: argparse.Namespace) -> int:
     target = target_path(root, args.path)
     counts: dict[str, int] = {}
     for path in iter_concepts(root, target):
-        document = parse_document(path)
+        document = parse_document(path, mode="plain")
         if document.frontmatter is None:
             continue
         tags = document.frontmatter.get("tags", [])

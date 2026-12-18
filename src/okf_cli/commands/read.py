@@ -129,9 +129,14 @@ def cmd_get(args: argparse.Namespace) -> int:
     selected: tuple[str, ...] = DEFAULT_GET if args.format == "json" else ("raw",)
     if args.fields is not None:
         selected = fields(args.fields)
-    return _render(
-        args, get(_root(args, inspection=True), requested, selected, _today(args)), selected
+    records = get(
+        _root(args, inspection=True),
+        requested,
+        selected,
+        _today(args),
+        preserve_format=_format(args) != "json",
     )
+    return _render(args, records, selected)
 
 
 def cmd_query(args: argparse.Namespace) -> int:
@@ -146,6 +151,12 @@ def cmd_query(args: argparse.Namespace) -> int:
     if args.fields is not None:
         selected = fields(args.fields, search=search is not None)
     records = query(
-        _root(args, inspection=True), args.path, selected, _today(args), _filters(args), search
+        _root(args, inspection=True),
+        args.path,
+        selected,
+        _today(args),
+        _filters(args),
+        search,
+        preserve_format=_format(args) != "json" and args.fields is not None,
     )
     return _render(args, records, selected)
