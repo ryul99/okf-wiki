@@ -8,9 +8,6 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlsplit
-
-from ruamel.yaml.comments import CommentedMap
 
 from okf_cli.errors import UsageError
 
@@ -118,6 +115,8 @@ class PathField:
 
 
 def _is_path_like(value: str) -> bool:
+    from urllib.parse import urlsplit
+
     if urlsplit(value).scheme or value.startswith("//"):
         return False
     return (
@@ -178,6 +177,8 @@ def dotted_set(metadata: MutableMapping[str, Any], key: str, value: Any) -> None
     for component in components[:-1]:
         existing = current.get(component)
         if existing is None:
+            from ruamel.yaml.comments import CommentedMap
+
             child: MutableMapping[str, Any] = CommentedMap()
             current[component] = child
             current = child

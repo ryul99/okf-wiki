@@ -5,19 +5,17 @@ from __future__ import annotations
 import hashlib
 import io
 import os
-import tempfile
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal
 
-from ruamel.yaml import YAML
-from ruamel.yaml.comments import CommentedMap
-from ruamel.yaml.error import YAMLError
-
 from okf_cli.errors import IdentityMismatch, OperationalError, UsageError
 
 if TYPE_CHECKING:
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+
     from okf_cli.markdown import ParsedMarkdown
 
 RESERVED_NAMES = {"index.md", "log.md"}
@@ -44,6 +42,8 @@ def ensure_unchanged(path: Path, expected_identity: str) -> None:
 
 
 def _yaml() -> YAML:
+    from ruamel.yaml import YAML
+
     parser = YAML(typ="rt")
     parser.preserve_quotes = True
     parser.width = 4096
@@ -103,6 +103,10 @@ FrontmatterMode = Literal["roundtrip", "plain", "skip"]
 
 
 def _load_frontmatter(text: str, mode: FrontmatterMode) -> Any:
+    from ruamel.yaml import YAML
+    from ruamel.yaml.comments import CommentedMap
+    from ruamel.yaml.error import YAMLError
+
     # Anchors, explicit tags and merges can change values or key order with the safe loader.
     if mode == "plain" and not any(marker in text for marker in ("&", "!", "<<")):
         try:
@@ -141,6 +145,10 @@ def parse_bytes(path: Path, raw: bytes, *, mode: FrontmatterMode = "roundtrip") 
     body_start = close_start + len(lines[closing])
     if mode == "skip":
         return Document(path, raw, None, raw[body_start:], raw[:body_start])
+
+    from ruamel.yaml.comments import CommentedMap
+    from ruamel.yaml.error import YAMLError
+
     yaml_raw = raw[yaml_start:close_start]
     try:
         parsed = _load_frontmatter(yaml_raw.decode("utf-8"), mode)
@@ -262,6 +270,8 @@ class Bundle:
 
 
 def atomic_write(path: Path, data: bytes, *, expected_identity: str | None = None) -> None:
+    import tempfile
+
     path.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, temporary = tempfile.mkstemp(prefix=f".{path.name}.", dir=path.parent)
     temporary_path = Path(temporary)

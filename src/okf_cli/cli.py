@@ -3,25 +3,12 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import sys
 from collections.abc import Sequence
 from typing import Never
 
-from okf_cli.commands.inspect import cmd_check, cmd_links, cmd_tags
-from okf_cli.commands.read import cmd_get, cmd_query
-from okf_cli.commands.write import (
-    cmd_create,
-    cmd_init,
-    cmd_move,
-    cmd_source_add,
-    cmd_source_remove,
-    cmd_update,
-    cmd_verify,
-)
 from okf_cli.errors import IdentityMismatch, OkfError, OperationalError, UsageError
-from okf_cli.metadata import STATUSES, TRUST_TIERS
 
 
 class ArgumentParser(argparse.ArgumentParser):
@@ -73,6 +60,8 @@ def _add_pagination(parser: argparse.ArgumentParser) -> None:
 
 
 def _add_filters(parser: argparse.ArgumentParser, *, today: bool = True) -> None:
+    from okf_cli.metadata import STATUSES, TRUST_TIERS
+
     parser.add_argument("--type", dest="filter_type")
     parser.add_argument("--tag")
     parser.add_argument("--status", choices=STATUSES)
@@ -90,6 +79,12 @@ def _command(
     return commands.add_parser(name, help=description, description=description, allow_abbrev=False)
 
 
+def _print_version() -> None:
+    from okf_cli import __version__
+
+    print(f"okf {__version__}")
+
+
 class _Version(argparse.Action):
     def __call__(
         self,
@@ -98,9 +93,7 @@ class _Version(argparse.Action):
         values: object,
         option_string: str | None = None,
     ) -> None:
-        from okf_cli import __version__
-
-        print(f"okf {__version__}")
+        _print_version()
         parser.exit()
 
 
@@ -123,7 +116,6 @@ def build_parser() -> ArgumentParser:
     init.add_argument("--version", default="0.2")
     _common(init)
     _dry(init)
-    init.set_defaults(handler=cmd_init)
 
     read = _command(commands, "get", "Read one or more concepts by ID.")
     read.add_argument("ids", nargs="*")
@@ -131,7 +123,6 @@ def build_parser() -> ArgumentParser:
         "--input", metavar="FILE", help="JSON items with id and optional identity (- for stdin)."
     )
     _common(read, today=True)
-    read.set_defaults(handler=cmd_get)
 
     listing = _command(commands, "list", "List concepts in the bundle.")
     listing.add_argument("path", nargs="?")
@@ -147,7 +138,6 @@ def build_parser() -> ArgumentParser:
     search.add_argument("--case-sensitive", action="store_true")
     for command in (listing, search):
         _add_filters(command)
-        command.set_defaults(handler=cmd_query)
     for command in (read, listing, search):
         _add_pagination(command)
         command.add_argument(
@@ -163,14 +153,12 @@ def build_parser() -> ArgumentParser:
         create.add_argument("--" + flag)
     create.add_argument("--tag", dest="tags", action="append")
     create.add_argument("--generated-by", default=os.environ.get("OKF_ACTOR"))
-    create.set_defaults(handler=cmd_create)
 
     update = _command(commands, "update", "Apply one atomic change to a concept.")
     update.add_argument("--if-match", metavar="IDENTITY", help="Refuse to replace a changed file.")
     update.add_argument("--unset", action="append", metavar="KEY")
     update.add_argument("--add-tag", action="append", dest="add_tags")
     update.add_argument("--remove-tag", action="append", dest="remove_tags")
-    update.set_defaults(handler=cmd_update)
     for command in (create, update):
         command.add_argument("concept")
         command.add_argument(
@@ -196,16 +184,13 @@ def build_parser() -> ArgumentParser:
     move.add_argument("destination")
     _common(move, today=True)
     _dry(move)
-    move.set_defaults(handler=cmd_move)
 
     links = _command(commands, "links", "Inspect links between concepts.")
     links.add_argument("concept")
     links.add_argument("--direction", choices=("outgoing", "incoming", "both"), default="outgoing")
-    links.set_defaults(handler=cmd_links)
     tags = _command(commands, "tags", "List distinct tags.")
     tags.add_argument("path", nargs="?")
     tags.add_argument("--counts", action="store_true")
-    tags.set_defaults(handler=cmd_tags)
     for command in (links, tags):
         _common(command)
         _add_pagination(command)
@@ -225,7 +210,6 @@ def build_parser() -> ArgumentParser:
     source_add.add_argument("--usage-to")
     _common(source_add)
     _dry(source_add)
-    source_add.set_defaults(handler=cmd_source_add)
     source_remove = _command(source_commands, "remove", "Remove a source from a concept.")
     source_remove.add_argument("concept")
     source_choice = source_remove.add_mutually_exclusive_group(required=True)
@@ -233,14 +217,12 @@ def build_parser() -> ArgumentParser:
     source_choice.add_argument("--resource")
     _common(source_remove)
     _dry(source_remove)
-    source_remove.set_defaults(handler=cmd_source_remove)
     verify = _command(commands, "verify", "Record a concept verification.")
     verify.add_argument("concept")
     verify.add_argument("--by", required=True)
     verify.add_argument("--at")
     _common(verify)
     _dry(verify)
-    verify.set_defaults(handler=cmd_verify)
 
     check = _command(commands, "check", "Validate an OKF bundle or path.")
     check.add_argument("path", nargs="?")
@@ -251,8 +233,36 @@ def build_parser() -> ArgumentParser:
     )
     check.add_argument("--warnings-as-errors", action="store_true")
     _common(check, today=True)
-    check.set_defaults(handler=cmd_check)
     return parser
+
+
+def _dispatch(args: argparse.Namespace) -> int:
+    if args.command in ("get", "list", "search"):
+        from okf_cli.commands import read
+
+        handlers = {"get": read.cmd_get, "list": read.cmd_query, "search": read.cmd_query}
+    elif args.command in ("tags", "links", "check"):
+        from okf_cli.commands import inspect
+
+        handlers = {
+            "tags": inspect.cmd_tags,
+            "links": inspect.cmd_links,
+            "check": inspect.cmd_check,
+        }
+    else:
+        from okf_cli.commands import write
+
+        if args.command == "source":
+            actions = {"add": write.cmd_source_add, "remove": write.cmd_source_remove}
+            return actions[args.source_action](args)
+        handlers = {
+            "init": write.cmd_init,
+            "create": write.cmd_create,
+            "update": write.cmd_update,
+            "move": write.cmd_move,
+            "verify": write.cmd_verify,
+        }
+    return handlers[args.command](args)
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -262,14 +272,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         for i, v in enumerate(values)
     )
     try:
+        if values == ["--version"]:
+            _print_version()
+            return 0
         args = build_parser().parse_args(values)
         as_json = args.format == "json"
-        return int(args.handler(args))
+        return _dispatch(args)
     except BrokenPipeError:
         return 0
     except Exception as exc:
         error = exc if isinstance(exc, OkfError) else OperationalError(str(exc))
         if as_json:
+            import json
+
             details = {"code": error.code, "message": str(error)}
             if isinstance(error, IdentityMismatch):
                 details["id"] = error.concept

@@ -8,8 +8,6 @@ import sys
 from datetime import date
 from typing import Any
 
-from ruamel.yaml import YAML
-
 from okf_cli.errors import UsageError
 from okf_cli.metadata import Filters, dotted_get
 from okf_cli.operations.read import (
@@ -30,6 +28,8 @@ from .common import _format, _paginate, _print_page_json, _root, _today, json_in
 
 
 def _yaml_text(value: Any) -> str:
+    from ruamel.yaml import YAML
+
     output = io.StringIO()
     yaml = YAML()
     yaml.width = 4096

@@ -52,6 +52,31 @@ def test_version_matches_project_metadata(tmp_path: Path) -> None:
     assert result.stderr == ""
 
 
+def test_version_flag_still_accepts_global_options_and_init_version(tmp_path: Path) -> None:
+    version = run_okf("--version", cwd=tmp_path).stdout
+    assert run_okf("--format", "json", "--version", cwd=tmp_path).stdout == version
+    run_okf("init", "--version", "0.1", cwd=tmp_path)
+    assert 'okf_version: "0.1"' in (tmp_path / "index.md").read_text()
+
+
+def test_explicit_root_body_read_does_not_load_yaml(tmp_path: Path) -> None:
+    write_concept(tmp_path, "note.md", "type: Note", "content")
+    result = run_okf(
+        "get",
+        "note",
+        "--root",
+        str(tmp_path),
+        "--format",
+        "json",
+        "--fields",
+        "id,identity,body",
+        cwd=tmp_path,
+        environment={"PYTHONPROFILEIMPORTTIME": "1"},
+    )
+    assert json.loads(result.stdout)["items"][0]["body"] == "content"
+    assert "ruamel.yaml" not in result.stderr
+
+
 def test_help_describes_each_command(tmp_path: Path) -> None:
     top_level = run_okf("--help", cwd=tmp_path).stdout
     for command in (
